@@ -1,0 +1,18 @@
+[package]
+name = "lee_wav_conv"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+native-windows-gui = "1.0"
+native-windows-derive = "1.0"
+minimp3 = "0.5"
+hound = "3.5"
+rubato = "0.16"
+
+[profile.release]
+opt-level = 3          # 최대 최적화
+lto = true             # Link-Time Optimization (바이너리 크기 축소 + 성능 향상)
+codegen-units = 1      # 단일 코드제너 유닛 (더 나은 최적화, 빌드 시간 증가)
+panic = "abort"        # panic 시 abort (unwind 코드 제거로 크기 축소)
+strip = true           # 디버그 심볼 제거
