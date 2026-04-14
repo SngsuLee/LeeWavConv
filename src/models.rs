@@ -1,69 +1,83 @@
 use std::path::PathBuf;
 
+/// WAV 인코딩 방식 (wFormatTag)
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BitDepth {
-    I16,
-    I24,
-    I32,
-    F32,
+pub enum Encoding {
+    /// PCM 비압축 정수 (WAVE_FORMAT_PCM = 1)
+    Pcm,
+    /// IEEE 부동소수 (WAVE_FORMAT_IEEE_FLOAT = 3)
+    IeeeFloat,
 }
 
-impl BitDepth {
-    pub fn bits_per_sample(&self) -> u16 {
-        match self {
-            BitDepth::I16 => 16,
-            BitDepth::I24 => 24,
-            BitDepth::I32 => 32,
-            BitDepth::F32 => 32,
+impl Encoding {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Encoding::IeeeFloat,
+            _ => Encoding::Pcm,
         }
     }
+}
 
-    pub fn is_float(&self) -> bool {
-        matches!(self, BitDepth::F32)
+impl Default for Encoding {
+    fn default() -> Self {
+        Encoding::Pcm
     }
+}
 
-    #[allow(dead_code)]
-    pub fn label(&self) -> &'static str {
+/// 샘플당 비트 수 (bits_per_sample)
+/// IEEE Float 인코딩을 선택하면 실제 출력은 항상 32비트로 고정됩니다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SampleBits {
+    B16,
+    B24,
+    B32,
+}
+
+impl SampleBits {
+    pub fn bits(&self) -> u16 {
         match self {
-            BitDepth::I16 => "16-bit PCM",
-            BitDepth::I24 => "24-bit PCM",
-            BitDepth::I32 => "32-bit PCM",
-            BitDepth::F32 => "32-bit Float",
+            SampleBits::B16 => 16,
+            SampleBits::B24 => 24,
+            SampleBits::B32 => 32,
         }
     }
 
     pub fn from_index(index: usize) -> Self {
         match index {
-            0 => BitDepth::I16,
-            1 => BitDepth::I24,
-            2 => BitDepth::I32,
-            3 => BitDepth::F32,
-            _ => BitDepth::I16,
+            0 => SampleBits::B16,
+            1 => SampleBits::B24,
+            2 => SampleBits::B32,
+            _ => SampleBits::B16,
         }
     }
 }
 
-impl Default for BitDepth {
+impl Default for SampleBits {
     fn default() -> Self {
-        BitDepth::I16
+        SampleBits::B16
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct AudioOptions {
     pub sample_rate: Option<u32>,
-    pub bit_depth: BitDepth,
+    pub encoding: Encoding,
+    pub sample_bits: SampleBits,
     pub channels: Option<u16>,
     pub volume: f32,
+    /// 쉐이프드 디더링: PCM 정수 인코딩 시 양자화 오차를 고주파로 밀어내는 노이즈 쉐이핑 활성화
+    pub dither: bool,
 }
 
 impl Default for AudioOptions {
     fn default() -> Self {
         Self {
             sample_rate: None,
-            bit_depth: BitDepth::I16,
+            encoding: Encoding::Pcm,
+            sample_bits: SampleBits::B16,
             channels: None,
             volume: 1.0,
+            dither: true,
         }
     }
 }
@@ -187,31 +201,36 @@ mod tests {
     }
 
     #[test]
-    fn test_bit_depth_properties() {
-        assert_eq!(BitDepth::I16.bits_per_sample(), 16);
-        assert_eq!(BitDepth::I24.bits_per_sample(), 24);
-        assert_eq!(BitDepth::I32.bits_per_sample(), 32);
-        assert_eq!(BitDepth::F32.bits_per_sample(), 32);
-        assert!(!BitDepth::I16.is_float());
-        assert!(BitDepth::F32.is_float());
+    fn test_encoding_from_index() {
+        assert_eq!(Encoding::from_index(0), Encoding::Pcm);
+        assert_eq!(Encoding::from_index(1), Encoding::IeeeFloat);
+        assert_eq!(Encoding::from_index(99), Encoding::Pcm);
     }
 
     #[test]
-    fn test_bit_depth_from_index() {
-        assert_eq!(BitDepth::from_index(0), BitDepth::I16);
-        assert_eq!(BitDepth::from_index(1), BitDepth::I24);
-        assert_eq!(BitDepth::from_index(2), BitDepth::I32);
-        assert_eq!(BitDepth::from_index(3), BitDepth::F32);
-        assert_eq!(BitDepth::from_index(99), BitDepth::I16);
+    fn test_sample_bits_bits() {
+        assert_eq!(SampleBits::B16.bits(), 16);
+        assert_eq!(SampleBits::B24.bits(), 24);
+        assert_eq!(SampleBits::B32.bits(), 32);
+    }
+
+    #[test]
+    fn test_sample_bits_from_index() {
+        assert_eq!(SampleBits::from_index(0), SampleBits::B16);
+        assert_eq!(SampleBits::from_index(1), SampleBits::B24);
+        assert_eq!(SampleBits::from_index(2), SampleBits::B32);
+        assert_eq!(SampleBits::from_index(99), SampleBits::B16);
     }
 
     #[test]
     fn test_audio_options_default() {
         let opts = AudioOptions::default();
         assert_eq!(opts.sample_rate, None);
-        assert_eq!(opts.bit_depth, BitDepth::I16);
+        assert_eq!(opts.encoding, Encoding::Pcm);
+        assert_eq!(opts.sample_bits, SampleBits::B16);
         assert_eq!(opts.channels, None);
         assert_eq!(opts.volume, 1.0);
+        assert!(opts.dither);
     }
 
     #[test]

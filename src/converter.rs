@@ -6,7 +6,57 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use minimp3::{Decoder, Error as Mp3Error};
 
 use crate::audio;
-use crate::models::{AudioOptions, BitDepth};
+use crate::models::{AudioOptions, Encoding, SampleBits};
+
+// ── 쉐이프드 디더링 ────────────────────────────────────────
+/// TPDF 노이즈 + 3-tap E-가중 노이즈 쉐이핑 상태.
+/// 채널당 하나씩 생성하여 채널 간 오차 피드백 교차를 주의한다.
+struct DitherState {
+    rng: u64,
+    /// 양자화 오차 피드백 버퍼 (3-tap)
+    err: [f64; 3],
+}
+
+impl DitherState {
+    fn new(seed: u64) -> Self {
+        // 시드 보증: 0이면 xorshift와 구분되는 값으로 대체
+        let rng = if seed == 0 { 0x6C62_272E_07BB_0142 } else { seed };
+        Self { rng, err: [0.0; 3] }
+    }
+
+    /// xorshift64 PRNG → [0.0, 1.0)
+    fn next_f64(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        // 53-bit mantissa
+        (self.rng >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
+    }
+
+    /// TPDF 디더 노이즈: 삼각 분포 [-1.0, 1.0)
+    fn tpdf(&mut self) -> f64 {
+        self.next_f64() - self.next_f64()
+    }
+
+    /// 쉐이프드 디더링 적용 후 정수 반올림.
+    /// `max_pos`: 양의 최대값 (e.g. 32767.0), `max_neg`: 음의 최대값 (e.g. -32768.0)
+    ///
+    /// E-가중 노이즈 쉐이핑 계수 (3-tap):
+    ///   h = [1.623, -0.982, 0.109]  (Wannamaker-inspired, general-purpose)
+    fn apply(&mut self, sample: f32, max_pos: f64, max_neg: f64) -> f64 {
+        const H: [f64; 3] = [1.623, -0.982, 0.109];
+        let target = sample as f64 * max_pos;
+        // 노이즈 쉐이핑: 오차를 고주파로 푸시
+        let ns = target + H[0] * self.err[0] + H[1] * self.err[1] + H[2] * self.err[2];
+        // 디더링 후 반올림
+        let q = (ns + self.tpdf()).round().clamp(max_neg, max_pos);
+        // 오차 업데이트 (타겟 기준)
+        self.err[2] = self.err[1];
+        self.err[1] = self.err[0];
+        self.err[0] = target - q;
+        q
+    }
+}
 
 #[derive(Debug)]
 pub enum ConversionError {
@@ -77,50 +127,86 @@ fn decode_mp3(path: &Path) -> Result<(Vec<i16>, u32, u16), ConversionError> {
 }
 
 /// Write processed f32 samples to a WAV file.
+/// IEEE Float 인코딩을 선택하면 sample_bits 값에 관계없이 항상 32비트로 기록됩니다.
+/// `dither`: PCM 인코딩 시 쉐이프드 디더링 적용 (채널당 독립된 DitherState 사용)
 fn write_wav(
     path: &Path,
     samples: &[f32],
     sample_rate: u32,
     channels: u16,
-    bit_depth: &BitDepth,
+    encoding: Encoding,
+    sample_bits: SampleBits,
+    dither: bool,
 ) -> Result<(), ConversionError> {
+    let (bits_per_sample, sample_format) = match encoding {
+        Encoding::IeeeFloat => (32u16, SampleFormat::Float),
+        Encoding::Pcm       => (sample_bits.bits(), SampleFormat::Int),
+    };
+
     let spec = WavSpec {
         channels,
         sample_rate,
-        bits_per_sample: bit_depth.bits_per_sample(),
-        sample_format: if bit_depth.is_float() {
-            SampleFormat::Float
-        } else {
-            SampleFormat::Int
-        },
+        bits_per_sample,
+        sample_format,
     };
 
     let mut writer = WavWriter::create(path, spec)?;
 
-    match bit_depth {
-        BitDepth::I16 => {
-            for &s in samples {
-                let v = (s * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-                writer.write_sample(v)?;
-            }
-        }
-        BitDepth::I24 => {
-            for &s in samples {
-                let v = (s * 8_388_607.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
-                writer.write_sample(v)?;
-            }
-        }
-        BitDepth::I32 => {
-            for &s in samples {
-                let v = (s * 2_147_483_647.0)
-                    .round()
-                    .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
-                writer.write_sample(v)?;
-            }
-        }
-        BitDepth::F32 => {
+    match (encoding, sample_bits) {
+        (Encoding::IeeeFloat, _) => {
             for &s in samples {
                 writer.write_sample(s)?;
+            }
+        }
+        (Encoding::Pcm, SampleBits::B16) => {
+            if dither {
+                // 삘4당 DitherState (채널 열 수만큼 생성, 시드는 채널 번호로 구분)
+                let ch = channels as usize;
+                let mut states: Vec<DitherState> =
+                    (0..ch).map(|i| DitherState::new(0xDEAD_BEEF_0000_0000 ^ i as u64)).collect();
+                for (i, &s) in samples.iter().enumerate() {
+                    let q = states[i % ch].apply(s, 32767.0, -32768.0) as i16;
+                    writer.write_sample(q)?;
+                }
+            } else {
+                for &s in samples {
+                    let v = (s * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+                    writer.write_sample(v)?;
+                }
+            }
+        }
+        (Encoding::Pcm, SampleBits::B24) => {
+            if dither {
+                let ch = channels as usize;
+                let mut states: Vec<DitherState> =
+                    (0..ch).map(|i| DitherState::new(0xCAFE_BABE_0000_0000 ^ i as u64)).collect();
+                for (i, &s) in samples.iter().enumerate() {
+                    let q = states[i % ch].apply(s, 8_388_607.0, -8_388_608.0) as i32;
+                    writer.write_sample(q)?;
+                }
+            } else {
+                for &s in samples {
+                    let v = (s * 8_388_607.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+                    writer.write_sample(v)?;
+                }
+            }
+        }
+        (Encoding::Pcm, SampleBits::B32) => {
+            if dither {
+                let ch = channels as usize;
+                let mut states: Vec<DitherState> =
+                    (0..ch).map(|i| DitherState::new(0xFEED_FACE_0000_0000 ^ i as u64)).collect();
+                for (i, &s) in samples.iter().enumerate() {
+                    let q = states[i % ch].apply(s, 2_147_483_647.0, -2_147_483_648.0) as i32;
+                    writer.write_sample(q)?;
+                }
+            } else {
+                for &s in samples {
+                    let v = (s * 2_147_483_647.0)
+                        .round()
+                        .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
+                    writer.write_sample(v)?;
+                }
             }
         }
     }
@@ -168,7 +254,8 @@ pub fn convert_file(
     let final_samples = audio::interleave(&channels);
 
     // 8. Write WAV
-    write_wav(output, &final_samples, target_rate, target_channels, &options.bit_depth)?;
+    write_wav(output, &final_samples, target_rate, target_channels,
+              options.encoding, options.sample_bits, options.dither)?;
 
     Ok(())
 }
@@ -176,7 +263,7 @@ pub fn convert_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::BitDepth;
+    use crate::models::{Encoding, SampleBits};
 
     #[test]
     fn test_write_wav_i16() {
@@ -187,7 +274,7 @@ mod tests {
             .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 44100.0).sin())
             .collect();
 
-        write_wav(&path, &samples, 44100, 1, &BitDepth::I16).unwrap();
+        write_wav(&path, &samples, 44100, 1, Encoding::Pcm, SampleBits::B16, false).unwrap();
 
         // Verify by reading back
         let reader = hound::WavReader::open(&path).unwrap();
@@ -208,7 +295,7 @@ mod tests {
 
         let samples: Vec<f32> = vec![0.0, 0.5, -0.5, 1.0, -1.0];
 
-        write_wav(&path, &samples, 48000, 1, &BitDepth::F32).unwrap();
+        write_wav(&path, &samples, 48000, 1, Encoding::IeeeFloat, SampleBits::B16, false).unwrap();
 
         let reader = hound::WavReader::open(&path).unwrap();
         let spec = reader.spec();
@@ -225,7 +312,7 @@ mod tests {
         let path = dir.join("test_write_i24.wav");
 
         let samples: Vec<f32> = vec![0.0, 0.5, -0.5];
-        write_wav(&path, &samples, 44100, 1, &BitDepth::I24).unwrap();
+        write_wav(&path, &samples, 44100, 1, Encoding::Pcm, SampleBits::B24, false).unwrap();
 
         let reader = hound::WavReader::open(&path).unwrap();
         assert_eq!(reader.spec().bits_per_sample, 24);

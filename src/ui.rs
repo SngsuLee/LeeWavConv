@@ -65,10 +65,10 @@ pub struct App {
     )]
     pub window: nwg::Window,
 
-    #[nwg_layout(parent: window, spacing: 2, max_row: Some(13), max_column: Some(6))]
+    #[nwg_layout(parent: window, spacing: 2, max_row: Some(14), max_column: Some(6))]
     grid: nwg::GridLayout,
 
-    // ── Row 0: Sample Rate & Bit Depth ──
+    // ── Row 0: Sample Rate & Encoding ──
     #[nwg_control(text: "Sample Rate:")]
     #[nwg_layout_item(layout: grid, row: 0, col: 0)]
     lbl_sample_rate: nwg::Label,
@@ -78,92 +78,108 @@ pub struct App {
             "원본 유지", "8,000 Hz", "11,025 Hz", "22,050 Hz",
             "44,100 Hz (CD)", "48,000 Hz (DVD)", "96,000 Hz"
         ],
-        selected_index: Some(0)
+        selected_index: Some(1)
     )]
     #[nwg_layout_item(layout: grid, row: 0, col: 1, col_span: 2)]
     combo_sample_rate: nwg::ComboBox<&'static str>,
 
-    #[nwg_control(text: "Bit Depth:")]
+    #[nwg_control(text: "인코딩:")]
     #[nwg_layout_item(layout: grid, row: 0, col: 3)]
-    lbl_bit_depth: nwg::Label,
+    lbl_encoding: nwg::Label,
 
     #[nwg_control(
-        collection: vec!["16-bit PCM", "24-bit PCM", "32-bit PCM", "32-bit Float"],
+        collection: vec!["PCM (비압축)", "IEEE Float"],
         selected_index: Some(0)
     )]
     #[nwg_layout_item(layout: grid, row: 0, col: 4, col_span: 2)]
-    combo_bit_depth: nwg::ComboBox<&'static str>,
+    combo_encoding: nwg::ComboBox<&'static str>,
 
-    // ── Row 1: Channels & Volume ──
+    // ── Row 1: Channels & Sample Bits ──
     #[nwg_control(text: "Channels:")]
     #[nwg_layout_item(layout: grid, row: 1, col: 0)]
     lbl_channels: nwg::Label,
 
     #[nwg_control(
         collection: vec!["원본 유지", "Mono", "Stereo"],
-        selected_index: Some(0)
+        selected_index: Some(1)
     )]
     #[nwg_layout_item(layout: grid, row: 1, col: 1, col_span: 2)]
     combo_channels: nwg::ComboBox<&'static str>,
 
-    #[nwg_control(text: "Volume:")]
+    #[nwg_control(text: "샘플 크기:")]
     #[nwg_layout_item(layout: grid, row: 1, col: 3)]
+    lbl_sample_bits: nwg::Label,
+
+    #[nwg_control(
+        collection: vec!["16비트 정수", "24비트 정수", "32비트 정수"],
+        selected_index: Some(0)
+    )]
+    #[nwg_layout_item(layout: grid, row: 1, col: 4, col_span: 2)]
+    combo_sample_bits: nwg::ComboBox<&'static str>,
+
+    // ── Row 2: Volume + 쉐이프드 디더링 ──
+    #[nwg_control(text: "Volume:")]
+    #[nwg_layout_item(layout: grid, row: 2, col: 0)]
     lbl_volume: nwg::Label,
 
     #[nwg_control(range: Some(10..300), pos: Some(100), focus: false)]
-    #[nwg_layout_item(layout: grid, row: 1, col: 4)]
+    #[nwg_layout_item(layout: grid, row: 2, col: 1, col_span: 2)]
     #[nwg_events(OnHorizontalScroll: [App::on_volume_change])]
     volume_slider: nwg::TrackBar,
 
     #[nwg_control(text: "1.0")]
-    #[nwg_layout_item(layout: grid, row: 1, col: 5)]
+    #[nwg_layout_item(layout: grid, row: 2, col: 3)]
     lbl_volume_val: nwg::Label,
 
-    // ── Row 2-8: File List ──
+    #[nwg_control(text: "쉐이프드 디더링", check_state: nwg::CheckBoxState::Checked)]
+    #[nwg_layout_item(layout: grid, row: 2, col: 4, col_span: 2)]
+    chk_dither: nwg::CheckBox,
+
+    // ── Row 3-9: File List ──
     #[nwg_control(
         list_style: nwg::ListViewStyle::Detailed,
         ex_flags: nwg::ListViewExFlags::FULL_ROW_SELECT | nwg::ListViewExFlags::GRID
     )]
-    #[nwg_layout_item(layout: grid, row: 2, col: 0, col_span: 6, row_span: 7)]
+    #[nwg_layout_item(layout: grid, row: 3, col: 0, col_span: 6, row_span: 7)]
     file_list: nwg::ListView,
 
-    // ── Row 9: File buttons ──
+    // ── Row 10: File buttons ──
     #[nwg_control(text: "파일 추가")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 0, col_span: 2)]
     #[nwg_events(OnButtonClick: [App::on_add_files])]
     btn_add: nwg::Button,
 
     #[nwg_control(text: "선택 삭제")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 2, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 2, col_span: 2)]
     #[nwg_events(OnButtonClick: [App::on_remove_selected])]
     btn_remove: nwg::Button,
 
     #[nwg_control(text: "전체 삭제")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 4, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 4, col_span: 2)]
     #[nwg_events(OnButtonClick: [App::on_clear_all])]
     btn_clear: nwg::Button,
 
-    // ── Row 10: Progress ──
+    // ── Row 11: Progress ──
     #[nwg_control(range: 0..100, pos: 0)]
-    #[nwg_layout_item(layout: grid, row: 10, col: 0, col_span: 4)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 0, col_span: 4)]
     progress_bar: nwg::ProgressBar,
 
     #[nwg_control(text: "0 / 0")]
-    #[nwg_layout_item(layout: grid, row: 10, col: 4, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 4, col_span: 2)]
     lbl_progress: nwg::Label,
 
-    // ── Row 11: Convert/Cancel ──
+    // ── Row 12: Convert/Cancel ──
     #[nwg_control(text: "변환 시작")]
-    #[nwg_layout_item(layout: grid, row: 11, col: 1, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 1, col_span: 2)]
     #[nwg_events(OnButtonClick: [App::on_convert])]
     btn_convert: nwg::Button,
 
     #[nwg_control(text: "취소", enabled: false)]
-    #[nwg_layout_item(layout: grid, row: 11, col: 3, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 3, col_span: 2)]
     #[nwg_events(OnButtonClick: [App::on_cancel])]
     btn_cancel: nwg::Button,
 
-    // ── Row 12: Status bar ──
+    // ── Row 13: Status bar ──
     #[nwg_control(parent: window, text: "준비됨")]
     status_bar: nwg::StatusBar,
 
@@ -632,20 +648,24 @@ impl App {
     }
 
     fn build_options(&self) -> AudioOptions {
-        let sr_index = self.combo_sample_rate.selection().unwrap_or(0);
-        let bd_index = self.combo_bit_depth.selection().unwrap_or(0);
-        let ch_index = self.combo_channels.selection().unwrap_or(0);
-        let volume = self.volume_slider.pos() as f32 / 100.0;
+        let sr_index  = self.combo_sample_rate.selection().unwrap_or(0);
+        let enc_index = self.combo_encoding.selection().unwrap_or(0);
+        let sb_index  = self.combo_sample_bits.selection().unwrap_or(0);
+        let ch_index  = self.combo_channels.selection().unwrap_or(0);
+        let volume    = self.volume_slider.pos() as f32 / 100.0;
+        let dither    = self.chk_dither.check_state() == nwg::CheckBoxState::Checked;
 
         AudioOptions {
             sample_rate: SAMPLE_RATES
                 .get(sr_index)
                 .and_then(|(_, rate)| *rate),
-            bit_depth: BitDepth::from_index(bd_index),
+            encoding: Encoding::from_index(enc_index),
+            sample_bits: SampleBits::from_index(sb_index),
             channels: CHANNEL_OPTIONS
                 .get(ch_index)
                 .and_then(|(_, ch)| *ch),
             volume,
+            dither,
         }
     }
 }
